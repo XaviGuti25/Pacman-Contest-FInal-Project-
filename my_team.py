@@ -15,6 +15,7 @@ TURTLE_LEAD = None
 TURTLE_TIME = 150
 TURTLE_BIG = 12
 BRAVE_AFTER = 15
+PASSIVE = 80
 BRAVE_SLACK = 2
 
 DIRS = [(Directions.NORTH, (0, 1)), (Directions.SOUTH, (0, -1)),
@@ -59,6 +60,7 @@ class BaseAgent(CaptureAgent):
         self.entry_ttl = 0
         self.stall = 0
         self.brave = False
+        self.stops = 0
         self.mate = [i for i in self.get_team(gs) if i != self.index][0]
         self.opps = sorted(self.get_opponents(gs))
         self.shared.setdefault('beliefs', {})
@@ -67,6 +69,7 @@ class BaseAgent(CaptureAgent):
         self.shared['targets'] = {}
         self.shared['mode'] = {}
         self.shared['stall'] = 0
+        self.shared['calm'] = 0
 
     def is_home(self, cell):
         return cell[0] < self.mid if self.red else cell[0] >= self.mid
@@ -353,7 +356,7 @@ class BaseAgent(CaptureAgent):
                 best, best_v = a, v
         return best if best is not None else random.choice(legal)
 
-    def pick_entry(self, gs, my_pos, threats):
+    def pick_entry(self, gs, my_pos, threats, avoid=None):
         ghosts = list(threats)
         for o in self.opps:
             p = self.likely_pos(o)
@@ -369,6 +372,8 @@ class BaseAgent(CaptureAgent):
                 continue
             md = self.dist(my_pos, b)
             if close and md < 5:
+                continue
+            if avoid is not None and self.dist(avoid, b) < 3:
                 continue
             gd = min([self.dist(g, cross[0]) for g in ghosts], default=30)
             v = (gd - md, gd)
@@ -488,7 +493,7 @@ class BaseAgent(CaptureAgent):
                     if my_pos == self.entry or self.entry_ttl <= 0:
                         self.entry = None
                 if self.entry is None:
-                    self.entry = self.pick_entry(gs, my_pos, threats)
+                    self.entry = self.pick_entry(gs, my_pos, threats, avoid=my_pos)
                     self.entry_ttl = 20
                 if self.entry is not None and self.entry != my_pos:
                     goals = [self.entry]
@@ -496,8 +501,24 @@ class BaseAgent(CaptureAgent):
                     goals = self.border
 
         a = self.first_step(my_pos, goals, blocked)
+        if a is None and carrying > 0:
+            for alt in ([c for c in caps], self.safe_food(food, my_pos, threats), food):
+                if alt:
+                    a = self.first_step(my_pos, alt, blocked)
+                    if a is not None:
+                        break
         if a is None:
-            return self.evade(gs, threats)
+            a = self.evade(gs, threats)
+        if a == Directions.STOP:
+            self.stops += 1
+            if self.stops >= 3:
+                legal = gs.get_legal_actions(self.index)
+                opts = [x for n, x in self.neighbors[my_pos] if x in legal and n not in blocked]
+                if opts:
+                    a = random.choice(opts)
+                    self.stops = 0
+        else:
+            self.stops = 0
         return a
 
 
@@ -519,6 +540,10 @@ class DefenderAgent(BaseAgent):
     def pick_mode(self, gs):
         st = gs.get_agent_state(self.index)
         enemy_in = len(self.enemy_pacmen(gs)) > 0
+        self.shared['calm'] = 0 if enemy_in else self.shared.get('calm', 0) + 1
+        if PASSIVE is not None and not enemy_in and self.recent_eaten is None and self.lead(gs) <= 0 \
+                and self.moves_left(gs) > 40 and self.shared['calm'] >= PASSIVE:
+            return 'att'
         if st.is_pacman and st.num_carrying > 0 and not enemy_in:
             return 'att'
         if ROLE_BEHIND and not enemy_in and self.recent_eaten is None and self.lead(gs) < 0 \
