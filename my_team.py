@@ -43,6 +43,8 @@ class BaseAgent(CaptureAgent):
         self.dead_depth = self.compute_dead_ends()
         self.last_defended = self.get_food_you_are_defending(game_state).as_list()
         self.recent_eaten = None
+        self.entry = None
+        self.entry_ttl = 0
         for opp in self.get_opponents(game_state):
             self.tracker[opp] = {game_state.get_initial_agent_position(opp): 1.0}
 
@@ -196,6 +198,23 @@ class OffensiveAgent(BaseAgent):
                 best, best_v = a, v
         return best if best is not None else random.choice(legal)
 
+    def pick_entry(self, gs, my_pos, threats):
+        ghosts = list(threats)
+        for o in self.get_opponents(gs):
+            p = self.likely_pos(o)
+            if p is not None and not self.is_home(p) and p not in ghosts:
+                ghosts.append(p)
+        best, best_v = None, None
+        for b in self.border:
+            cross = [n for n, _ in self.neighbors[b] if not self.is_home(n)]
+            if not cross:
+                continue
+            gd = min([self.dist(g, cross[0]) for g in ghosts], default=30)
+            v = gd - self.dist(my_pos, b)
+            if best_v is None or v > best_v:
+                best, best_v = b, v
+        return best
+
     def choose_action(self, gs):
         self.update_beliefs(gs)
         my_pos = self.pos(gs, self.index)
@@ -237,7 +256,24 @@ class OffensiveAgent(BaseAgent):
             if not (near == 1 and not threats):
                 goals = self.border
         if goals is None:
-            goals = self.safe_food(food, my_pos, threats) or self.border
+            goals = self.safe_food(food, my_pos, threats)
+            if not goals:
+                if st.is_pacman:
+                    goals = self.border
+                else:
+                    if self.entry is not None:
+                        self.entry_ttl -= 1
+                        if my_pos == self.entry or self.entry_ttl <= 0:
+                            self.entry = None
+                    if self.entry is None:
+                        self.entry = self.pick_entry(gs, my_pos, threats)
+                        self.entry_ttl = 20
+                    if self.entry is not None and self.entry != my_pos:
+                        goals = [self.entry]
+                    else:
+                        goals = self.border
+            else:
+                self.entry = None
 
         a = self.first_step(my_pos, goals, blocked)
         if a is None:
@@ -267,6 +303,11 @@ class DefensiveAgent(BaseAgent):
 
         if invaders:
             self.recent_eaten = None
+            if not scared:
+                target = min(invaders, key=lambda p: self.dist(my_pos, p))
+                a = self.intercept(gs, my_pos, target)
+                if a is not None:
+                    return a
             if scared:
                 for inv in invaders:
                     blocked.add(inv)
@@ -293,6 +334,21 @@ class DefensiveAgent(BaseAgent):
         if a is None:
             return self.hold(gs, gs.get_legal_actions(self.index))
         return self.safe_action(gs, a, self.hold)
+
+    def intercept(self, gs, my_pos, target):
+        best, best_v = None, None
+        moves = [(my_pos, Directions.STOP)] + self.neighbors[my_pos]
+        legal = gs.get_legal_actions(self.index)
+        for n, a in moves:
+            if a not in legal or not self.is_home(n):
+                continue
+            if n == target:
+                return a
+            free = sum(1 for b in self.border if self.dist(target, b) <= self.dist(n, b))
+            v = (free, self.dist(n, target), a == Directions.STOP)
+            if best_v is None or v < best_v:
+                best, best_v = a, v
+        return best
 
     def hold(self, gs, legal):
         my_pos = self.pos(gs, self.index)
